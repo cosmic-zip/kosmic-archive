@@ -1,6 +1,27 @@
 # Kosmic Archive
 Selfhosted internet archive software alternative, build for cool folks
 
+How to install and use
+
+Run cargo build --release, or check the misc/ folder where a prebuilt binary is available. There is only one step before running: pass one of the following arguments:
+
+This server never accesses the filesystem directly; instead, it uses an index built from the filesystem and stores it in a SQLite database. Files, folders, and special folders inside the root called collections are used in the search endpoint.
+Plaintext
+
+--create-index  Create the index and exit
+--run--index    Create the index and run at the same time
+--root          Define the root folder (default: /srv/archive; can be a symlink)
+--addr          Define the listen address (default: 0.0.0.0:8080)
+
+This server has no authentication system. While Rust mitigates many classes of memory bugs and exploits, it does not prevent unauthorized access—so if you want to expose it to the internet, run it with Docker Compose behind Nginx using this configuration:
+
+
+```config
+# nginx config
+# Rate limiting zone for kosmic server (Leaky bucket: 20 req/s, burst 20)
+limit_req_zone $binary_remote_addr zone=postgrest_limit:10m rate=20r/s;
+```
+
 
 ## Hello world! I'm cosmic!
 #### KOSMIC_ARCHIVE

@@ -1,0 +1,57 @@
+services:
+  archive_server:
+    build:
+      context: misc
+      dockerfile: Dockerfile
+    container_name: archive_server
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 256M
+    command:
+      - "--run--index"
+      - "--root"
+      - "/srv/archive"
+      - "--addr"
+      - "0.0.0.0:8080"
+    volumes:
+      # Mount your host data directory to the root expected by the binary
+      - ./data:/srv/archive:ro
+    expose:
+      - "8080"
+    networks:
+      - archive_net
+
+  proxy:
+    build:
+      context: ./proxy
+      dockerfile: Dockerfile
+    container_name: archive_proxy
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 256M
+    ports:
+      - "${PGRST_PORT:-3000}:80"
+    volumes:
+      - ./archive_proxy/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      - archive_server
+    networks:
+      - archive_net
+
+networks:
+  archive_net:
+    driver: bridge
