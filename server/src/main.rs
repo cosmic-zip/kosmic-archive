@@ -100,17 +100,71 @@ fn handle_request(req: Request, archive_root: &Path, db: &Arc<Mutex<Connection>>
     }
 }
 
+fn encode_path_segments(rel_path: &str) -> String {
+    rel_path
+        .split('/')
+        .map(|seg| {
+            let mut out = String::with_capacity(seg.len());
+            for b in seg.bytes() {
+                match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
+                    | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+                    _ => out.push_str(&format!("%{:02X}", b)),
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn search_items(db: &Arc<Mutex<Connection>>, q: &str) -> String {
     let conn = db.lock().unwrap();
-    let pattern = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+    let trimmed = q.trim();
+    if trimmed.is_empty() {
+        return "<ul></ul>".to_string();
+    }
+
+    let normalized = trimmed.replace('\\', "/").trim_matches('/').to_string();
+    let escaped = normalized.replace('%', "\\%").replace('_', "\\_");
+    let contains = format!("%{escaped}%");
+    let folder_prefix = format!("{escaped}/%");
+
     let mut stmt = match conn.prepare(
-        "SELECT slug, title, kind, rel_path FROM items WHERE title LIKE ?1 ESCAPE '\\' ORDER BY title LIMIT 50",
+        "SELECT slug, title, kind, rel_path
+         FROM items
+         WHERE title LIKE ?1 ESCAPE '\\'
+            OR REPLACE(rel_path, '\\', '/') LIKE ?1 ESCAPE '\\'
+            OR root_collection LIKE ?1 ESCAPE '\\'
+         ORDER BY
+            CASE
+                WHEN REPLACE(rel_path, '\\', '/') LIKE ?2 ESCAPE '\\' THEN 0
+                WHEN title LIKE ?1 ESCAPE '\\' THEN 1
+                ELSE 2
+            END,
+            title
+         LIMIT 100",
     ) {
         Ok(s) => s,
         Err(_) => return "<p>Erro na consulta.</p>".to_string(),
     };
 
-    let rows = stmt.query_map(params![pattern], |r| {
+    let rows = stmt.query_map(params![contains, folder_prefix], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -123,13 +177,19 @@ fn search_items(db: &Arc<Mutex<Connection>>, q: &str) -> String {
     if let Ok(iter) = rows {
         for row in iter.flatten() {
             let (slug, title, kind, rel_path) = row;
+            let clean_rel = rel_path.trim_start_matches('/').trim_end_matches('/');
+            let encoded_rel = encode_path_segments(clean_rel);
             let src = if kind == "wget_mirror" {
-                format!("/files/{}/index.html", rel_path.trim_end_matches('/'))
+                format!("/files/{encoded_rel}/index.html")
             } else {
-                format!("/files/{}", rel_path)
+                format!("/files/{encoded_rel}")
             };
             out.push_str(&format!(
-                "<li><a href=\"{src}\" target=\"player-frame\">{title}</a> ({kind}, {slug})</li>"
+                "<li><a href=\"{}\" target=\"player-frame\">{}</a> ({}, {})</li>",
+                escape_html(&src),
+                escape_html(&title),
+                escape_html(&kind),
+                escape_html(&slug),
             ));
         }
     }
@@ -137,16 +197,26 @@ fn search_items(db: &Arc<Mutex<Connection>>, q: &str) -> String {
     out
 }
 
+
 fn serve_file(req: Request, archive_root: &Path, rel: &str) {
-    let clean_rel = Path::new(rel);
+    let decoded_rel = percent_decode_raw(rel);
+    let clean_rel = Path::new(&decoded_rel);
     if clean_rel.components().any(|c| matches!(c, Component::ParentDir)) {
         let _ = req.respond(Response::empty(StatusCode(403)));
         return;
     }
 
-    let candidate = archive_root.join(clean_rel);
+    let root_canon = match archive_root.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = req.respond(Response::empty(StatusCode(500)));
+            return;
+        }
+    };
+
+    let candidate = root_canon.join(clean_rel);
     let real_path = match candidate.canonicalize() {
-        Ok(p) if p.starts_with(archive_root) => p,
+        Ok(p) if p.starts_with(&root_canon) => p,
         _ => {
             let _ = req.respond(Response::empty(StatusCode(404)));
             return;
@@ -156,7 +226,7 @@ fn serve_file(req: Request, archive_root: &Path, rel: &str) {
     let final_path = if real_path.is_dir() {
         let idx = real_path.join("index.html");
         match idx.canonicalize() {
-            Ok(p) if p.starts_with(archive_root) && p.is_file() => p,
+            Ok(p) if p.starts_with(&root_canon) && p.is_file() => p,
             _ => {
                 let _ = req.respond(Response::empty(StatusCode(403)));
                 return;
