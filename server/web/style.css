@@ -55,6 +55,8 @@ body {
   display: none;
 }
 
+
+
 /* Portal (index.html) */
 .portal-page .portal-header {
   display: flex;
@@ -85,11 +87,16 @@ body {
   text-align: center;
 }
 
+.aboutme {
+    font-weight: bold;
+}
+
 .index-main {
     display: grid;
     justify-content: center;
     align-items: center;
     height: 100vh;
+    background-image: url("tiles/blue.png");    
 }
 
 .container { 
@@ -177,6 +184,7 @@ body {
   padding: 10px 14px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-color);
+  background-image: url("tiles/208.png");
 }
 
 .search_logo_bar {
@@ -331,4 +339,31 @@ body {
 
 }
 
+.index-about {
+    display: grid;
+    justify-content: center;
+    align-items: center;
+    background-image: url("tiles/138.png");
+    background-repeat: repeat;
+}
 
+.about-brand {
+  margin-bottom: 18px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  color: var(--bg-page);
+  text-align: center;
+  display: grid;
+}
+
+.aboutme-ctn {
+    padding: 20px;
+    background-color: var(--link-color);
+}
+
+.aboutme-ctn pre {
+    text-align: justify;
+    background-color: black;
+    color: greenyellow;
+    padding: 10px;
+}
