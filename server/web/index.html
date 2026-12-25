@@ -1,236 +1,67 @@
-<!doctype html>
-<html lang="pt-BR">
+<!DOCTYPE html>
+<html lang="en">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>KOSMIC_ARCHIVE</title>
-  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-  <style>
-    body { font-family: monospace; margin: 16px; background: #111; color: #eee; }
-    .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
-    input, select, button { padding: 8px; background: #1c1c1c; color: #fff; border: 1px solid #444; }
-    input { flex: 1; min-width: 220px; }
-    button { cursor: pointer; }
-    button.active { border-color: #7cc4ff; color: #7cc4ff; }
-    .layout { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; }
-    ul { list-style: none; padding: 0; margin: 0; max-height: 70vh; overflow: auto; }
-    li { padding: 6px 0; border-bottom: 1px solid #222; }
-    a, .dir-link { color: #7cc4ff; text-decoration: none; cursor: pointer; }
-    a:hover, .dir-link:hover { text-decoration: underline; }
-    .meta { color: #888; font-size: 12px; }
-    .pager, .crumbs { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
-    iframe { width: 100%; height: 75vh; border: 1px solid #333; background: #000; }
-    .hidden { display: none; }
-  </style>
+  <link rel="stylesheet" href="/style.css">
 </head>
+
 <body>
-  <div class="bar">
-    <button id="tab-search" class="active" type="button">Busca</button>
-    <button id="tab-browse" type="button">Diretório (Nautilus)</button>
-  </div>
 
-  <div id="view-search">
-    <form
-      id="search-form"
-      class="bar"
-      hx-get="/api/search"
-      hx-swap="none"
-      hx-trigger="submit"
-      hx-on::after-request="onSearchResponse(event)"
-    >
-      <input id="q" name="q" type="search" placeholder="Buscar por título, pasta ou arquivo...">
-      <select id="collection" name="collection">
-        <option value="all">Todas coleções</option>
-        <option value="films">films</option>
-        <option value="misc">misc</option>
-        <option value="personal">personal</option>
-        <option value="software">software</option>
-        <option value="websites">websites</option>
-        <option value="documents">documents</option>
-        <option value="images">images</option>
-        <option value="music">music</option>
-        <option value="shareware">shareware</option>
-        <option value="video">video</option>
-      </select>
-      <select id="scope" name="scope">
-        <option value="all">Tudo</option>
-        <option value="folder">Mirrors / Pastas</option>
-        <option value="file">Arquivos</option>
-      </select>
-      <select id="limit" name="limit">
-        <option value="25">25/pág</option>
-        <option value="50" selected>50/pág</option>
-        <option value="100">100/pág</option>
-      </select>
-      <input id="page" name="page" type="hidden" value="1">
-      <button type="submit">Buscar</button>
-    </form>
+  <main class="index-main">
+    <div class="container">
+      <div class="brand">
+        <span><img src="images/cosmic_3.png" alt="" class="search_logo"></span>
+        <span>KOSMIC_ARCHIVE</span>
+      </div>
 
-    <div class="pager">
-      <button id="prev-page" type="button">Anterior</button>
-      <span id="page-info" class="meta">Página 1</span>
-      <button id="next-page" type="button">Próxima</button>
+      <form action="/result.html" method="get">
+        <div class="search-box">
+          <input name="q" type="search" placeholder="Search in the incredible..." autofocus>
+          <button type="submit">Search</button>
+        </div>
+
+        <div class="filters">
+          <select name="collection" aria-label="Collection">
+            <option value="all">All collections</option>
+            <option value="films">films</option>
+            <option value="misc">misc</option>
+            <option value="personal">personal</option>
+            <option value="software">software</option>
+            <option value="websites">websites</option>
+            <option value="documents">documents</option>
+            <option value="images">images</option>
+            <option value="music">music</option>
+            <option value="shareware">shareware</option>
+            <option value="video">video</option>
+          </select>
+
+          <select name="scope" aria-label="Scope">
+            <option value="all">Everything</option>
+            <option value="folder">Mirrors / Folders</option>
+            <option value="file">Files</option>
+          </select>
+
+          <select name="limit" aria-label="Results per page">
+            <option value="25">25 / page</option>
+            <option value="50" selected>50 / page</option>
+            <option value="100">100 / page</option>
+          </select>
+        </div>
+      </form>
+
+      <div class="quick-links">
+        <a href="/result.html?mode=browse&path=music">music</a>
+        <a href="/result.html?mode=browse&path=films">films</a>
+        <a href="/result.html?mode=browse&path=software">software</a>
+        <a href="/result.html?mode=browse&path=documents">documents</a>
+        <a href="/result.html?mode=browse&path=images">images</a>
+        <a href="/result.html?mode=browse&path=websites">websites</a>
+      </div>
     </div>
-  </div>
-
-  <div id="view-browse" class="hidden">
-    <div id="crumbs" class="crumbs"></div>
-  </div>
-
-  <div class="layout">
-    <ul id="results"></ul>
-    <iframe id="player" name="player-frame"></iframe>
-  </div>
-
-  <script>
-    const list = document.getElementById("results");
-    const pageInput = document.getElementById("page");
-    const pageInfo = document.getElementById("page-info");
-    const prevBtn = document.getElementById("prev-page");
-    const nextBtn = document.getElementById("next-page");
-    const tabSearch = document.getElementById("tab-search");
-    const tabBrowse = document.getElementById("tab-browse");
-    const viewSearch = document.getElementById("view-search");
-    const viewBrowse = document.getElementById("view-browse");
-    const crumbs = document.getElementById("crumbs");
-
-    let currentPage = 1;
-    let totalPages = 1;
-    let currentDir = "";
-
-    function setMode(mode) {
-      const isSearch = mode === "search";
-      tabSearch.classList.toggle("active", isSearch);
-      tabBrowse.classList.toggle("active", !isSearch);
-      viewSearch.classList.toggle("hidden", !isSearch);
-      viewBrowse.classList.toggle("hidden", isSearch);
-      if (!isSearch) loadDir(currentDir);
-    }
-
-    tabSearch.addEventListener("click", () => setMode("search"));
-    tabBrowse.addEventListener("click", () => setMode("browse"));
-
-    function triggerSearch(page = 1) {
-      currentPage = Math.max(1, page);
-      pageInput.value = String(currentPage);
-      htmx.trigger("#search-form", "submit");
-    }
-
-    prevBtn.addEventListener("click", () => {
-      if (currentPage > 1) triggerSearch(currentPage - 1);
-    });
-
-    nextBtn.addEventListener("click", () => {
-      if (currentPage < totalPages) triggerSearch(currentPage + 1);
-    });
-
-    function onSearchResponse(event) {
-      const xhr = event.detail.xhr;
-      if (!xhr || xhr.status < 200 || xhr.status >= 300) {
-        list.innerHTML = "<li class='meta'>Erro na busca.</li>";
-        return;
-      }
-
-      const data = JSON.parse(xhr.responseText);
-      if (data.error) {
-        list.innerHTML = "<li class='meta'>" + data.error + "</li>";
-        return;
-      }
-
-      currentPage = data.page || 1;
-      totalPages = data.total_pages || 1;
-      pageInfo.textContent = `Página ${currentPage} de ${totalPages} (${data.total} itens)`;
-      prevBtn.disabled = currentPage <= 1;
-      nextBtn.disabled = currentPage >= totalPages;
-
-      list.innerHTML = "";
-      if (!data.items || data.items.length === 0) {
-        list.innerHTML = "<li class='meta'>Nenhum resultado.</li>";
-        return;
-      }
-
-      for (const item of data.items) {
-        const li = document.createElement("li");
-        const a = document.createElement("a");
-        a.href = item.url;
-        a.target = "player-frame";
-        a.textContent = item.title || item.rel_path;
-
-        const meta = document.createElement("div");
-        meta.className = "meta";
-        meta.textContent = `${item.kind} · ${item.rel_path}`;
-
-        li.appendChild(a);
-        li.appendChild(meta);
-        list.appendChild(li);
-      }
-    }
-
-    async function loadDir(path) {
-      currentDir = path || "";
-      const res = await fetch("/api/browse?path=" + encodeURIComponent(currentDir));
-      const data = await res.json();
-      if (data.error) {
-        list.innerHTML = "<li class='meta'>" + data.error + "</li>";
-        return;
-      }
-
-      crumbs.innerHTML = "";
-      const rootBtn = document.createElement("button");
-      rootBtn.type = "button";
-      rootBtn.textContent = "/";
-      rootBtn.onclick = () => loadDir("");
-      crumbs.appendChild(rootBtn);
-
-      if (data.path) {
-        const parts = data.path.split("/");
-        let acc = "";
-        for (const p of parts) {
-          acc = acc ? `${acc}/${p}` : p;
-          const target = acc;
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.textContent = p;
-          btn.onclick = () => loadDir(target);
-          crumbs.appendChild(btn);
-        }
-      }
-
-      list.innerHTML = "";
-      if (data.path) {
-        const upLi = document.createElement("li");
-        const up = document.createElement("span");
-        up.className = "dir-link";
-        up.textContent = ".. (subir)";
-        up.onclick = () => loadDir(data.parent);
-        upLi.appendChild(up);
-        list.appendChild(upLi);
-      }
-
-      for (const d of data.dirs) {
-        const li = document.createElement("li");
-        const span = document.createElement("span");
-        span.className = "dir-link";
-        span.textContent = `[DIR] ${d.name}`;
-        span.onclick = () => loadDir(d.path);
-        li.appendChild(span);
-        list.appendChild(li);
-      }
-
-      for (const f of data.files) {
-        const li = document.createElement("li");
-        const a = document.createElement("a");
-        a.href = f.url;
-        a.target = "player-frame";
-        a.textContent = f.name;
-        const meta = document.createElement("div");
-        meta.className = "meta";
-        meta.textContent = f.path;
-        li.appendChild(a);
-        li.appendChild(meta);
-        list.appendChild(li);
-      }
-    }
-  </script>
+  </main>
 </body>
+
 </html>

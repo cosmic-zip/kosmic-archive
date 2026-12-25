@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Results - KOSMIC_ARCHIVE</title>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+
+<body>
+  <main>
+    <div class="topbar">
+      <span><img src="images/cosmic.webp" alt="" class="search_logo_bar"></span>
+      <a class="topbar-brand" href="/">
+        <h3>KOSMIC</h3>
+        </a>
+      <button id="tab-search" class="active" type="button">Search</button>
+      <button id="tab-browse" type="button">Directory</button>
+
+      <form id="search-form" class="topbar topbar-form" hx-get="/api/search" hx-swap="none" hx-trigger="submit"
+        hx-on::after-request="onSearchResponse(event)">
+        <input id="q" name="q" type="search" placeholder="Search titles, folders, collections...">
+        <select id="collection" name="collection">
+          <option value="all">All collections</option>
+          <option value="films">films</option>
+          <option value="misc">misc</option>
+          <option value="personal">personal</option>
+          <option value="software">software</option>
+          <option value="websites">websites</option>
+          <option value="documents">documents</option>
+          <option value="images">images</option>
+          <option value="music">music</option>
+          <option value="shareware">shareware</option>
+          <option value="video">video</option>
+        </select>
+        <select id="scope" name="scope">
+          <option value="all">Everything</option>
+          <option value="folder">Mirrors / Folders</option>
+          <option value="file">Files</option>
+        </select>
+        <select id="limit" name="limit">
+          <option value="25">25 / page</option>
+          <option value="50" selected>50 / page</option>
+          <option value="100">100 / page</option>
+        </select>
+        <input id="page" name="page" type="hidden" value="1">
+        <button type="submit">Search</button>
+      </form>
+    </div>
+
+    <div class="layout">
+      <div class="panel">
+        <div id="crumbs" class="crumbs hidden"></div>
+
+        <div id="pager" class="pager hidden">
+          <button id="prev-page" type="button">Previous</button>
+          <span id="page-info" class="meta"></span>
+          <button id="next-page" type="button">Next</button>
+        </div>
+
+        <ul id="results"></ul>
+      </div>
+
+      <iframe class="result-preview mini-player" title="KOSMIC_ARCHIVE Pages" id="player" name="player-frame"></iframe>
+    </div>
+  </main>
+
+  <script src="result.js"></script>
+
+</body>
+
+</html>

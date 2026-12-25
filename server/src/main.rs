@@ -8,7 +8,64 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 mod index;
 use index::{create_catalog_db, parse_args, run_index};
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
+fn web_root() -> PathBuf {
+    std::env::var("KOSMIC_WEB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
+}
+
+fn content_type_for_ext(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+fn serve_web_file(req: Request, rel_path: &str) {
+    let root = web_root();
+    let Ok(root_canon) = root.canonicalize() else {
+        let _ = req.respond(Response::empty(StatusCode(404)));
+        return;
+    };
+
+    let clean = rel_path.trim_start_matches('/');
+    let rel = Path::new(clean);
+    if rel.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir)) {
+        let _ = req.respond(Response::empty(StatusCode(403)));
+        return;
+    }
+
+    let candidate = root_canon.join(rel);
+    let Ok(target) = candidate.canonicalize() else {
+        let _ = req.respond(Response::empty(StatusCode(404)));
+        return;
+    };
+
+    if !target.starts_with(&root_canon) || !target.is_file() {
+        let _ = req.respond(Response::empty(StatusCode(403)));
+        return;
+    }
+
+    match fs::read(&target) {
+        Ok(bytes) => {
+            let mut resp = Response::from_data(bytes);
+            resp.add_header(header("Content-Type", content_type_for_ext(&target)));
+            let _ = req.respond(resp);
+        }
+        Err(_) => {
+            let _ = req.respond(Response::empty(StatusCode(500)));
+        }
+    }
+}
 
 fn main() {
     let cli = parse_args(); // --root, --addr, --create-index, --run-index
@@ -50,27 +107,17 @@ fn main() {
 }
 
 
-
 fn handle_request(req: Request, archive_root: &Path, db: &Arc<Mutex<Connection>>) {
+    let method = req.method().clone();
     let raw_url = req.url().to_string();
     let (path, query) = match raw_url.split_once('?') {
         Some((p, q)) => (p, q),
         None => (raw_url.as_str(), ""),
     };
 
-    match (req.method(), path) {
+    match (&method, path) {
         (&Method::Get, "/") => {
-            let web_index = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/index.html");
-            match fs::read_to_string(&web_index) {
-                Ok(html) => {
-                    let mut resp = Response::from_string(html);
-                    resp.add_header(header("Content-Type", "text/html; charset=utf-8"));
-                    let _ = req.respond(resp);
-                }
-                Err(_) => {
-                    let _ = req.respond(Response::empty(StatusCode(404)));
-                }
-            }
+            serve_web_file(req, "index.html");
         }
         (&Method::Get, "/api/search") => {
             let q = percent_decode_plus(&extract_query_param(query, "q"));
@@ -87,10 +134,15 @@ fn handle_request(req: Request, archive_root: &Path, db: &Arc<Mutex<Connection>>
             resp.add_header(header("Content-Type", "application/json; charset=utf-8"));
             let _ = req.respond(resp);
         }
-
         (&Method::Get, "/api/browse") => {
             let rel = percent_decode_raw(&extract_query_param(query, "path"));
-            let json = browse_dir_json(archive_root, &rel);
+            let page: usize = extract_query_param(query, "page").parse().unwrap_or(1).max(1);
+            let limit: usize = extract_query_param(query, "limit")
+                .parse()
+                .unwrap_or(100)
+                .clamp(1, 500);
+
+            let json = browse_dir_json(archive_root, &rel, page, limit);
             let mut resp = Response::from_string(json);
             resp.add_header(header("Content-Type", "application/json; charset=utf-8"));
             let _ = req.respond(resp);
@@ -98,11 +150,20 @@ fn handle_request(req: Request, archive_root: &Path, db: &Arc<Mutex<Connection>>
         (&Method::Get, p) if p.starts_with("/files/") => {
             serve_file(req, archive_root, &p["/files/".len()..]);
         }
+        (&Method::Get, p) => {
+            let clean = p.trim_start_matches('/');
+            if clean.is_empty() || clean.starts_with("api/") {
+                let _ = req.respond(Response::empty(StatusCode(404)));
+                return;
+            }
+            serve_web_file(req, clean);
+        }
         _ => {
-            let _ = req.respond(Response::empty(StatusCode(404)));
+            let _ = req.respond(Response::empty(StatusCode(405)));
         }
     }
 }
+
 
 fn encode_path_segments(rel_path: &str) -> String {
     rel_path
@@ -258,7 +319,7 @@ fn search_items_json(
     )
 }
 
-fn browse_dir_json(archive_root: &Path, raw_rel: &str) -> String {
+fn browse_dir_json(archive_root: &Path, raw_rel: &str, page: usize, limit: usize) -> String {
     let root_canon = match archive_root.canonicalize() {
         Ok(p) => p,
         Err(_) => return "{\"error\":\"root_invalido\"}".to_string(),
@@ -266,7 +327,10 @@ fn browse_dir_json(archive_root: &Path, raw_rel: &str) -> String {
 
     let clean = raw_rel.replace('\\', "/").trim_matches('/').to_string();
     let rel_path = Path::new(&clean);
-    if rel_path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir)) {
+    if rel_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+    {
         return "{\"error\":\"caminho_proibido\"}".to_string();
     }
 
@@ -313,38 +377,59 @@ fn browse_dir_json(archive_root: &Path, raw_rel: &str) -> String {
     let parent = if clean.is_empty() {
         String::new()
     } else {
-        clean.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
+        clean
+            .rsplit_once('/')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default()
     };
 
-    let dirs_json: Vec<String> = dirs
-        .into_iter()
-        .map(|(name, path)| {
-            format!(
-                "{{\"name\":\"{}\",\"path\":\"{}\"}}",
-                escape_json(&name),
-                escape_json(&path)
-            )
-        })
-        .collect();
+    enum Entry {
+        Dir(String, String),
+        File(String, String, String),
+    }
 
-    let files_json: Vec<String> = files
-        .into_iter()
-        .map(|(name, path, url)| {
-            format!(
+    let mut entries_all: Vec<Entry> = Vec::with_capacity(dirs.len() + files.len());
+    for (name, path) in dirs {
+        entries_all.push(Entry::Dir(name, path));
+    }
+    for (name, path, url) in files {
+        entries_all.push(Entry::File(name, path, url));
+    }
+
+    let total = entries_all.len();
+    let total_pages = total.div_ceil(limit).max(1);
+    let page = page.min(total_pages);
+    let start = (page - 1).saturating_mul(limit);
+    let end = start.saturating_add(limit).min(total);
+
+    let mut page_dirs = Vec::new();
+    let mut page_files = Vec::new();
+    for entry in &entries_all[start..end] {
+        match entry {
+            Entry::Dir(name, path) => page_dirs.push(format!(
+                "{{\"name\":\"{}\",\"path\":\"{}\"}}",
+                escape_json(name),
+                escape_json(path)
+            )),
+            Entry::File(name, path, url) => page_files.push(format!(
                 "{{\"name\":\"{}\",\"path\":\"{}\",\"url\":\"{}\"}}",
-                escape_json(&name),
-                escape_json(&path),
-                escape_json(&url)
-            )
-        })
-        .collect();
+                escape_json(name),
+                escape_json(path),
+                escape_json(url)
+            )),
+        }
+    }
 
     format!(
-        "{{\"path\":\"{}\",\"parent\":\"{}\",\"dirs\":[{}],\"files\":[{}]}}",
+        "{{\"path\":\"{}\",\"parent\":\"{}\",\"page\":{},\"limit\":{},\"total\":{},\"total_pages\":{},\"dirs\":[{}],\"files\":[{}]}}",
         escape_json(&clean),
         escape_json(&parent),
-        dirs_json.join(","),
-        files_json.join(",")
+        page,
+        limit,
+        total,
+        total_pages,
+        page_dirs.join(","),
+        page_files.join(",")
     )
 }
 
