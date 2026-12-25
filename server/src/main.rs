@@ -8,26 +8,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 mod index;
 use index::{create_catalog_db, parse_args, run_index};
 
-const INDEX_HTML: &str = r##"<!doctype html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8">
-  <title>Archive</title>
-  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-</head>
-<body>
-  <input
-    type="search"
-    name="q"
-    placeholder="Buscar no acervo..."
-    hx-get="/api/search"
-    hx-trigger="keyup changed delay:200ms, load"
-    hx-target="#results">
-  <div id="results"></div>
-  <div id="player"></div>
-</body>
-</html>
-"##;
+const INDEX_HTML: &str = include_str!("../web/index.html");
 
 fn main() {
     let cli = parse_args(); // --root, --addr, --create-index, --run-index
@@ -79,16 +60,39 @@ fn handle_request(req: Request, archive_root: &Path, db: &Arc<Mutex<Connection>>
 
     match (req.method(), path) {
         (&Method::Get, "/") => {
-            let mut resp = Response::from_string(INDEX_HTML);
-            resp.add_header(header("Content-Type", "text/html; charset=utf-8"));
-            let _ = req.respond(resp);
+            let web_index = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/index.html");
+            match fs::read_to_string(&web_index) {
+                Ok(html) => {
+                    let mut resp = Response::from_string(html);
+                    resp.add_header(header("Content-Type", "text/html; charset=utf-8"));
+                    let _ = req.respond(resp);
+                }
+                Err(_) => {
+                    let _ = req.respond(Response::empty(StatusCode(404)));
+                }
+            }
         }
         (&Method::Get, "/api/search") => {
-            let q_raw = extract_query_param(query, "q");
-            let q = percent_decode_plus(&q_raw);
-            let html = search_items(db, &q);
-            let mut resp = Response::from_string(html);
-            resp.add_header(header("Content-Type", "text/html; charset=utf-8"));
+            let q = percent_decode_plus(&extract_query_param(query, "q"));
+            let collection = percent_decode_plus(&extract_query_param(query, "collection"));
+            let scope = extract_query_param(query, "scope");
+            let page: usize = extract_query_param(query, "page").parse().unwrap_or(1).max(1);
+            let limit: usize = extract_query_param(query, "limit")
+                .parse()
+                .unwrap_or(50)
+                .clamp(1, 200);
+
+            let json = search_items_json(db, &q, &collection, &scope, page, limit);
+            let mut resp = Response::from_string(json);
+            resp.add_header(header("Content-Type", "application/json; charset=utf-8"));
+            let _ = req.respond(resp);
+        }
+
+        (&Method::Get, "/api/browse") => {
+            let rel = percent_decode_raw(&extract_query_param(query, "path"));
+            let json = browse_dir_json(archive_root, &rel);
+            let mut resp = Response::from_string(json);
+            resp.add_header(header("Content-Type", "application/json; charset=utf-8"));
             let _ = req.respond(resp);
         }
         (&Method::Get, p) if p.starts_with("/files/") => {
@@ -118,85 +122,231 @@ fn encode_path_segments(rel_path: &str) -> String {
         .join("/")
 }
 
-fn escape_html(s: &str) -> String {
+fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
     out
 }
 
-fn search_items(db: &Arc<Mutex<Connection>>, q: &str) -> String {
+fn search_items_json(
+    db: &Arc<Mutex<Connection>>,
+    q: &str,
+    collection: &str,
+    scope: &str,
+    page: usize,
+    limit: usize,
+) -> String {
     let conn = db.lock().unwrap();
     let trimmed = q.trim();
-    if trimmed.is_empty() {
-        return "<ul></ul>".to_string();
-    }
-
     let normalized = trimmed.replace('\\', "/").trim_matches('/').to_string();
     let escaped = normalized.replace('%', "\\%").replace('_', "\\_");
     let contains = format!("%{escaped}%");
     let folder_prefix = format!("{escaped}/%");
 
-    let mut stmt = match conn.prepare(
-        "SELECT slug, title, kind, rel_path
-         FROM items
-         WHERE title LIKE ?1 ESCAPE '\\'
-            OR REPLACE(rel_path, '\\', '/') LIKE ?1 ESCAPE '\\'
-            OR root_collection LIKE ?1 ESCAPE '\\'
-         ORDER BY
-            CASE
-                WHEN REPLACE(rel_path, '\\', '/') LIKE ?2 ESCAPE '\\' THEN 0
-                WHEN title LIKE ?1 ESCAPE '\\' THEN 1
-                ELSE 2
-            END,
-            title
-         LIMIT 100",
-    ) {
-        Ok(s) => s,
-        Err(_) => return "<p>Erro na consulta.</p>".to_string(),
+    let mut where_clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+
+    if !trimmed.is_empty() {
+        let p_contains = binds.len() + 1;
+        binds.push(contains.clone().into());
+        where_clauses.push(format!(
+            "(title LIKE ?{p} ESCAPE '\\' OR REPLACE(rel_path, '\\', '/') LIKE ?{p} ESCAPE '\\' OR root_collection LIKE ?{p} ESCAPE '\\')",
+            p = p_contains
+        ));
+    }
+
+    let col = collection.trim();
+    if !col.is_empty() && col != "all" {
+        let p = binds.len() + 1;
+        binds.push(col.to_string().into());
+        where_clauses.push(format!("root_collection = ?{p}"));
+    }
+
+    match scope {
+        "folder" => where_clauses.push("kind = 'wget_mirror'".to_string()),
+        "file" => where_clauses.push("kind != 'wget_mirror'".to_string()),
+        _ => {}
+    }
+
+    let where_sql = if where_clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", where_clauses.join(" AND "))
     };
 
-    let rows = stmt.query_map(params![contains, folder_prefix], |r| {
+    let count_sql = format!("SELECT COUNT(*) FROM items {where_sql}");
+    let total: usize = conn
+        .query_row(&count_sql, rusqlite::params_from_iter(binds.iter()), |r| r.get::<_, i64>(0))
+        .unwrap_or(0)
+        .max(0) as usize;
+
+    let total_pages = total.div_ceil(limit).max(1);
+    let offset = (page - 1).saturating_mul(limit);
+
+    let order_sql = if !trimmed.is_empty() {
+        let p_prefix = binds.len() + 1;
+        binds.push(folder_prefix.into());
+        format!(
+            "ORDER BY CASE WHEN REPLACE(rel_path, '\\', '/') LIKE ?{p_prefix} ESCAPE '\\' THEN 0 ELSE 1 END, rel_path"
+        )
+    } else {
+        "ORDER BY rel_path".to_string()
+    };
+
+    let p_limit = binds.len() + 1;
+    let p_offset = binds.len() + 2;
+    binds.push((limit as i64).into());
+    binds.push((offset as i64).into());
+
+    let query_sql = format!(
+        "SELECT slug, title, kind, rel_path FROM items {where_sql} {order_sql} LIMIT ?{p_limit} OFFSET ?{p_offset}"
+    );
+
+    let mut stmt = match conn.prepare(&query_sql) {
+        Ok(s) => s,
+        Err(_) => return "{\"error\":\"consulta_falhou\"}".to_string(),
+    };
+
+    let rows = match stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
         ))
-    });
+    }) {
+        Ok(iter) => iter,
+        Err(_) => return "{\"error\":\"consulta_falhou\"}".to_string(),
+    };
 
-    let mut out = String::from("<ul>");
-    if let Ok(iter) = rows {
-        for row in iter.flatten() {
-            let (slug, title, kind, rel_path) = row;
-            let clean_rel = rel_path.trim_start_matches('/').trim_end_matches('/');
-            let encoded_rel = encode_path_segments(clean_rel);
-            let src = if kind == "wget_mirror" {
-                format!("/files/{encoded_rel}/index.html")
-            } else {
-                format!("/files/{encoded_rel}")
-            };
-            out.push_str(&format!(
-                "<li><a href=\"{}\" target=\"player-frame\">{}</a> ({}, {})</li>",
-                escape_html(&src),
-                escape_html(&title),
-                escape_html(&kind),
-                escape_html(&slug),
-            ));
-        }
+    let mut items = Vec::new();
+    for (slug, title, kind, rel_path) in rows.flatten() {
+        let clean_rel = rel_path.trim_start_matches('/').trim_end_matches('/');
+        let encoded_rel = encode_path_segments(clean_rel);
+        let url = if kind == "wget_mirror" {
+            format!("/files/{encoded_rel}/index.html")
+        } else {
+            format!("/files/{encoded_rel}")
+        };
+        items.push(format!(
+            "{{\"slug\":\"{}\",\"title\":\"{}\",\"kind\":\"{}\",\"rel_path\":\"{}\",\"url\":\"{}\"}}",
+            escape_json(&slug),
+            escape_json(&title),
+            escape_json(&kind),
+            escape_json(clean_rel),
+            escape_json(&url),
+        ));
     }
-    out.push_str("</ul>");
-    out
+
+    format!(
+        "{{\"items\":[{}],\"page\":{},\"limit\":{},\"total\":{},\"total_pages\":{}}}",
+        items.join(","),
+        page,
+        limit,
+        total,
+        total_pages
+    )
 }
 
+fn browse_dir_json(archive_root: &Path, raw_rel: &str) -> String {
+    let root_canon = match archive_root.canonicalize() {
+        Ok(p) => p,
+        Err(_) => return "{\"error\":\"root_invalido\"}".to_string(),
+    };
+
+    let clean = raw_rel.replace('\\', "/").trim_matches('/').to_string();
+    let rel_path = Path::new(&clean);
+    if rel_path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir)) {
+        return "{\"error\":\"caminho_proibido\"}".to_string();
+    }
+
+    let target = if clean.is_empty() {
+        root_canon.clone()
+    } else {
+        match root_canon.join(rel_path).canonicalize() {
+            Ok(p) if p.starts_with(&root_canon) => p,
+            _ => return "{\"error\":\"nao_encontrado\"}".to_string(),
+        }
+    };
+
+    let entries = match fs::read_dir(&target) {
+        Ok(e) => e,
+        Err(_) => return "{\"error\":\"leitura_falhou\"}".to_string(),
+    };
+
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let entry_rel = if clean.is_empty() {
+            name.clone()
+        } else {
+            format!("{clean}/{name}")
+        };
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+
+        if is_dir {
+            dirs.push((name, entry_rel));
+        } else {
+            let url = format!("/files/{}", encode_path_segments(&entry_rel));
+            files.push((name, entry_rel, url));
+        }
+    }
+
+    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+
+    let parent = if clean.is_empty() {
+        String::new()
+    } else {
+        clean.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
+    };
+
+    let dirs_json: Vec<String> = dirs
+        .into_iter()
+        .map(|(name, path)| {
+            format!(
+                "{{\"name\":\"{}\",\"path\":\"{}\"}}",
+                escape_json(&name),
+                escape_json(&path)
+            )
+        })
+        .collect();
+
+    let files_json: Vec<String> = files
+        .into_iter()
+        .map(|(name, path, url)| {
+            format!(
+                "{{\"name\":\"{}\",\"path\":\"{}\",\"url\":\"{}\"}}",
+                escape_json(&name),
+                escape_json(&path),
+                escape_json(&url)
+            )
+        })
+        .collect();
+
+    format!(
+        "{{\"path\":\"{}\",\"parent\":\"{}\",\"dirs\":[{}],\"files\":[{}]}}",
+        escape_json(&clean),
+        escape_json(&parent),
+        dirs_json.join(","),
+        files_json.join(",")
+    )
+}
 
 fn serve_file(req: Request, archive_root: &Path, rel: &str) {
     let decoded_rel = percent_decode_raw(rel);
