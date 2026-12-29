@@ -1,4 +1,8 @@
 # Kosmic Archive
+
+
+![Markdown Logo](misc/3.png)
+
 Selfhosted internet archive software alternative, build for cool folks
 
 How to install and use
@@ -58,6 +62,6 @@ There are many questions about the archive. The most important one is: this arch
 
 ![Markdown Logo](misc/2.png)
 ![Markdown Logo](misc/1.png)
-![Markdown Logo](misc/3.png)
+
 
 Is it, enjoy UwU

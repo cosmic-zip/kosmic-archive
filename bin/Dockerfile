@@ -6,7 +6,7 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY ./misc/kosmic-server /usr/local/bin/kosmic-server
+COPY kosmic-server /usr/local/bin/kosmic-server
 RUN chmod +x /usr/local/bin/kosmic-server
 
 ENTRYPOINT ["/usr/local/bin/kosmic-server"]

@@ -1,9 +1,9 @@
 services:
-  archive_server:
+  kosmic-server:
     build:
-      context: misc
+      context: ./bin
       dockerfile: Dockerfile
-    container_name: archive_server
+    container_name: kosmic-server
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -15,14 +15,14 @@ services:
           cpus: '0.50'
           memory: 256M
     command:
-      - "--run--index"
+      - "--run-index"
       - "--root"
       - "/srv/archive"
       - "--addr"
       - "0.0.0.0:8080"
     volumes:
       # Mount your host data directory to the root expected by the binary
-      - ./data:/srv/archive:ro
+      - ./data:/srv/archive
     expose:
       - "8080"
     networks:
@@ -44,11 +44,11 @@ services:
           cpus: '0.50'
           memory: 256M
     ports:
-      - "${PGRST_PORT:-3000}:80"
+      - "80:80"
     volumes:
-      - ./archive_proxy/conf.d:/etc/nginx/conf.d:ro
+      - ./proxy/conf.d:/etc/nginx/conf.d
     depends_on:
-      - archive_server
+      - kosmic-server
     networks:
       - archive_net
 
